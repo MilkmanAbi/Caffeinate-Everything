@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.2
+
+- `-m` is now the same as `--ignore-lid`: it keeps the PC running with the lid closed (the lid
+  close action is set to "do nothing" while holding, then put back). It still keeps the system awake
+  like `-i`, so `-dismu` now also ignores the lid. Saved schedules that include `-m` ignore the lid too.
+
 ## 1.2.1
 
 - `caffeinate --help` shows the macOS flag descriptions (`-d -i -m -s -u -t -w`) under the usage line

@@ -57,7 +57,7 @@ caffeinate --update           # download it and install it
 |------|-------|------------------------|
 | `-d` | Prevent display sleep | `PowerRequestDisplayRequired` |
 | `-i` | Prevent idle system sleep | `PowerRequestSystemRequired` |
-| `-m` | Prevent disk idle sleep | Same as `-i`. Windows has no per-disk idle assertion. |
+| `-m` | Prevent disk idle sleep | Same as `--ignore-lid`: keep running with the lid closed. Windows has no per-disk idle assertion, so `-m` is used for the lid instead. |
 | `-s` | Prevent system sleep (AC power only) | `PowerRequestSystemRequired`, held only while on AC. Power source is re-checked every 5 s. |
 | `-u` | Declare user active; wake the display | Zero-distance mouse input wakes the display and resets idle timers. A display request is then held for `-t` seconds, or 5 s by default. |
 | `-t n` | Timeout in seconds | Same. Ignored when a utility is given. |

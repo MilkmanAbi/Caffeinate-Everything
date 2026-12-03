@@ -42,18 +42,18 @@ Cleanup
 Write-Host "`n== Testing $Exe ==" -ForegroundColor Cyan
 
 Write-Host "`n-- Terminal signals --"
-$r = Harness console ctrlc 1500 5000 $Exe -dismu
-Check 'Ctrl+C stops `caffeinate -dismu` (exit 130)' ((Code $r) -eq 130) $r
-$r = Harness group break 1500 5000 $Exe -dismu
+$r = Harness console ctrlc 1500 5000 $Exe -disu
+Check 'Ctrl+C stops `caffeinate -disu` (exit 130)' ((Code $r) -eq 130) $r
+$r = Harness group break 1500 5000 $Exe -disu
 Check 'Ctrl+Break stops caffeinate' ($null -ne (Code $r)) $r
-$r = Harness console close 1500 8000 $Exe -dismu
+$r = Harness console close 1500 8000 $Exe -disu
 Check 'Closing the terminal window stops caffeinate' ($null -ne (Code $r)) $r
 $r = Harness console close 1500 8000 $Exe
 Check 'Double-clicked (no args), then window closed' ($null -ne (Code $r)) $r
 Check 'No caffeinate left running after signals' ((Ours) -eq 0)
 # cmd's `start /b` marks a background job by disabling Ctrl+C for it; like `caffeinate &` on macOS,
 # a background caffeinate must survive a Ctrl+C aimed at the foreground.
-$r = Harness console ctrlc 1500 2500 cmd /d /c start /b /wait $Exe -dismu
+$r = Harness console ctrlc 1500 2500 cmd /d /c start /b /wait $Exe -disu
 Check 'Background job (start /b): Ctrl+C is ignored, like `caffeinate &`' ((Ours) -eq 1) "$r ours=$(Ours)"
 Cleanup
 
@@ -75,8 +75,8 @@ Cleanup
 Write-Host "`n-- No console at all (GUI launchers, scheduled tasks) --"
 $r = Harness detached none 0 6000 $Exe -t 2
 Check 'Detached: -t 2 exits 0 after ~2s' (((Code $r) -eq 0) -and $r -match 'ms=(19|2\d)\d\d') $r
-$r = Harness detached none 0 2500 $Exe -dismu
-Check 'Detached: -dismu keeps running' ($r -like 'STILL RUNNING*') $r
+$r = Harness detached none 0 2500 $Exe -disu
+Check 'Detached: -disu keeps running' ($r -like 'STILL RUNNING*') $r
 $r = Harness detached none 0 6000 $Exe -u -t 1
 Check 'Detached: -u does not crash without a desktop console' ((Code $r) -eq 0) $r
 Cleanup
@@ -114,8 +114,8 @@ if (-not $SkipGitBash -and (Test-Path $bash)) {
     Check 'Git Bash: -t 1 exits 0' ($LASTEXITCODE -eq 0) "code=$LASTEXITCODE"
     & $bash -c "$exeFwd -i sh -c 'exit 5'"
     Check 'Git Bash: utility exit code passes through' ($LASTEXITCODE -eq 5) "code=$LASTEXITCODE"
-    $script = Join-Path $bin 'bash-dismu.sh'
-    [IO.File]::WriteAllText($script, "$exeFwd -dismu`n")
+    $script = Join-Path $bin 'bash-disu.sh'
+    [IO.File]::WriteAllText($script, "$exeFwd -disu`n")
     $r = Harness console ctrlc 2500 8000 $bash ($script -replace '\\', '/')
     Check 'Git Bash: Ctrl+C stops caffeinate' (($null -ne (Code $r)) -and (Ours) -eq 0) "$r ours=$(Ours)"
     Cleanup
@@ -129,7 +129,7 @@ if (-not $SkipWsl -and $distros.Count -gt 0) {
     Check 'WSL: -t 1 exits 0' ($LASTEXITCODE -eq 0) "code=$LASTEXITCODE"
     wsl.exe -e $lin -i cmd.exe /c exit 6
     Check 'WSL: utility exit code passes through' ($LASTEXITCODE -eq 6) "code=$LASTEXITCODE"
-    $r = Harness console ctrlc 4000 8000 wsl.exe -e $lin -dismu
+    $r = Harness console ctrlc 4000 8000 wsl.exe -e $lin -disu
     Start-Sleep -Milliseconds 500
     Check 'WSL: Ctrl+C stops caffeinate' (($null -ne (Code $r)) -and (Ours) -eq 0) "$r ours=$(Ours)"
     Cleanup
@@ -147,7 +147,7 @@ if ($admin) {
         }
         $hits
     }
-    $p = Start-Process -PassThru -WindowStyle Hidden $Exe -ArgumentList '-dismu'
+    $p = Start-Process -PassThru -WindowStyle Hidden $Exe -ArgumentList '-disu'
     Start-Sleep 1
     $s = Sections
     Check 'powercfg lists caffeinate under DISPLAY' ([bool]$s['DISPLAY'])
@@ -240,9 +240,14 @@ if ($modern) { Check 'Modern Standby: battery sleep timeout is Never while holdi
 Check '--status lists the session and the temporary changes' (((& $Exe --status) -join ' ') -match "pid $($p.Id).*Temporarily changed")
 $p.WaitForExit()
 Check '...restored after a normal exit' (SettingsBack) "lid=$(Setting lid) sleep=$(Setting sleep)"
-$p = Start-Process -PassThru -WindowStyle Hidden $Exe -ArgumentList '-dismu', '-t', '3'
+$p = Start-Process -PassThru -WindowStyle Hidden $Exe -ArgumentList '-m', '-t', '4'
+Start-Sleep 2
+Check '-m is --ignore-lid: lid close is "do nothing" while holding' ((Setting lid) -eq '0/0') (Setting lid)
+$p.WaitForExit()
+Check '...restored after a normal exit' (SettingsBack) "lid=$(Setting lid) sleep=$(Setting sleep)"
+$p = Start-Process -PassThru -WindowStyle Hidden $Exe -ArgumentList '-disu', '-t', '3'
 Start-Sleep 1.5
-Check 'plain -dismu changes no power-plan setting, like on macOS' ((SettingsBack) -and -not (TaskExists 'repair')) "sleep=$(Setting sleep)"
+Check 'plain -disu changes no power-plan setting, like on macOS' ((SettingsBack) -and -not (TaskExists 'repair')) "sleep=$(Setting sleep)"
 $p.WaitForExit()
 $r = Harness console ctrlc 2500 6000 $Exe --ignore-lid
 Check '...restored after Ctrl+C' (((Code $r) -eq 130) -and (SettingsBack)) "$r lid=$(Setting lid)"

@@ -23,7 +23,7 @@ internal sealed class Options
     public Command Command = Command.Hold;
 
     // macOS flags
-    public bool D, I, M, S, U;
+    public bool D, I, S, U;
     public long? Timeout;
     public int? WaitPid;
     public string[] Utility = [];
@@ -48,14 +48,14 @@ internal sealed class Options
     /// The flags that define a hold, re-serialized for saved schedules.
     public List<string> HoldArgs = [];
 
-    public bool AnyAssertion => D || I || M || S || U;
-    public bool KeepsSystemAwake => I || M || ScreenOff || IgnoreLid;
+    public bool AnyAssertion => D || I || S || U;
+    public bool KeepsSystemAwake => I || ScreenOff || IgnoreLid;
     public bool HasSchedule => SleepWindow is not null || WakeWindow is not null || At.Count > 0;
 }
 
 internal static class Cli
 {
-    // Same one-line usage as macOS caffeinate (plus -m, which macOS also accepts).
+    // Same one-line usage as macOS caffeinate (plus -m, which macOS also accepts; here it is --ignore-lid).
     public const string Usage = "usage: caffeinate [-dimsu] [-t timeout] [-w pid] [utility arguments...]";
 
     // The macOS flags first (usage + what each does), then the Windows extensions further down.
@@ -63,7 +63,7 @@ internal static class Cli
 
           -d          Prevent the display from sleeping.
           -i          Prevent the system from idle sleeping (default if no assertion flag is given).
-          -m          Prevent the disk from idle sleeping (Windows: same as -i).
+          -m          Keep running with the lid closed (Windows: same as --ignore-lid).
           -s          Prevent the system from sleeping. Only held while on AC power.
           -u          Declare that the user is active: wakes the display and keeps it on
                       for the -t timeout, or 5 seconds if no timeout is given.
@@ -175,7 +175,7 @@ internal static class Cli
                 {
                     case 'd': o.D = true; o.HoldArgs.Add("-d"); break;
                     case 'i': o.I = true; o.HoldArgs.Add("-i"); break;
-                    case 'm': o.M = true; o.HoldArgs.Add("-m"); break;
+                    case 'm': o.IgnoreLid = true; o.HoldArgs.Add("-m"); break;
                     case 's': o.S = true; o.HoldArgs.Add("-s"); break;
                     case 'u': o.U = true; o.HoldArgs.Add("-u"); break;
                     case 't':
