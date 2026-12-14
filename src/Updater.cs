@@ -154,7 +154,9 @@ internal static class Updater
 
     /// At most once a day, look for a newer release in the background and print a one-line notice.
     /// Never blocks: a short-lived command may exit first; the result is cached for the next run.
-    public static void MaybeNotify()
+    /// A hold does it in a separate process: the HTTPS stack would otherwise stay loaded (about 2 MB
+    /// and an occasional wakeup) for as long as the hold lasts.
+    public static void MaybeNotify(bool longRunning)
     {
         try
         {
@@ -170,28 +172,36 @@ internal static class Updater
             }
             if (DateTime.UtcNow - st.LastCheckUtc < TimeSpan.FromHours(24)) return;
 
-            var t = new Thread(() =>
+            if (longRunning)
             {
-                try
-                {
-                    using var http = Client(TimeSpan.FromSeconds(8));
-                    var r = FetchLatest(http);
-                    st.LastCheckUtc = DateTime.UtcNow;
-                    st.Latest = r.Version.ToString();
-                    State.Save(StatePath, st, StateJson.Default.UpdateState);
-                    if (r.Version > Current) Notice(st, r.Version);
-                }
-                catch (Exception e)
-                {
-                    // Offline etc.: try again in an hour rather than on every run.
-                    st.LastCheckUtc = DateTime.UtcNow - TimeSpan.FromHours(23);
-                    try { State.Save(StatePath, st, StateJson.Default.UpdateState); } catch { }
-                    Log.Write($"update check failed: {e.Message}");
-                }
-            }) { IsBackground = true, Name = "caffeinate-update-check" };
-            t.Start();
+                // Shares this console, so it can print the notice itself.
+                Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--background-check") { UseShellExecute = false })?.Dispose();
+                return;
+            }
+            new Thread(CheckNow) { IsBackground = true, Name = "caffeinate-update-check" }.Start();
         }
         catch { /* an update check must never break caffeinate */ }
+    }
+
+    public static void CheckNow()
+    {
+        var st = LoadState();
+        try
+        {
+            using var http = Client(TimeSpan.FromSeconds(8));
+            var r = FetchLatest(http);
+            st.LastCheckUtc = DateTime.UtcNow;
+            st.Latest = r.Version.ToString();
+            State.Save(StatePath, st, StateJson.Default.UpdateState);
+            if (r.Version > Current) Notice(st, r.Version);
+        }
+        catch (Exception e)
+        {
+            // Offline etc.: try again in an hour rather than on every run.
+            st.LastCheckUtc = DateTime.UtcNow - TimeSpan.FromHours(23);
+            try { State.Save(StatePath, st, StateJson.Default.UpdateState); } catch { }
+            Log.Write($"update check failed: {e.Message}");
+        }
     }
 
     private static void Notice(UpdateState st, Version latest)

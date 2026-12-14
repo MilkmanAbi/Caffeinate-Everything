@@ -7,13 +7,15 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>caffeinate</AssemblyName>
     <RootNamespace>Caffeinate</RootNamespace>
-    <Version>1.2.2</Version>
+    <Version>1.2.3</Version>
 
     <PublishAot>true</PublishAot>
     <InvariantGlobalization>true</InvariantGlobalization>
     <OptimizationPreference>Size</OptimizationPreference>
     <UseSystemResourceKeys>true</UseSystemResourceKeys>
     <StackTraceSupport>false</StackTraceSupport>
+    <!-- no background GC thread: it has nothing to collect while holding -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 

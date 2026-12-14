@@ -56,7 +56,7 @@ internal sealed class Holds(Options o) : IDisposable
 {
     private readonly object _gate = new();
     private readonly PowerRequest _request = new("caffeinate command-line tool");
-    private bool _applied, _lid, _dcSleep;
+    private bool _applied, _lid, _dcSleep, _closed;
 
     private bool Display => o.D;
     private bool System => o.KeepsSystemAwake;
@@ -78,7 +78,7 @@ internal sealed class Holds(Options o) : IDisposable
     {
         lock (_gate)
         {
-            if (_applied) return;
+            if (_applied || _closed) return;
             _applied = true; // set first: if a step below throws, Release() still undoes the earlier steps
             if (Display) _request.Set(Native.PowerRequestType.DisplayRequired);
             if (System) _request.Set(Native.PowerRequestType.SystemRequired);
@@ -112,6 +112,16 @@ internal sealed class Holds(Options o) : IDisposable
         }
     }
 
+    /// Release for good: a power change arriving during shutdown can't take the holds again.
+    public void Close()
+    {
+        lock (_gate)
+        {
+            _closed = true;
+            Release();
+        }
+    }
+
     public bool Applied { get { lock (_gate) return _applied; } }
 
     /// For -s: hold the system request only while on AC power.
@@ -119,6 +129,7 @@ internal sealed class Holds(Options o) : IDisposable
     {
         lock (_gate)
         {
+            if (_closed) return;
             if (on) _request.Set(Native.PowerRequestType.SystemRequired);
             else _request.Clear(Native.PowerRequestType.SystemRequired);
         }
@@ -126,7 +137,7 @@ internal sealed class Holds(Options o) : IDisposable
 
     public void Dispose()
     {
-        Release();
+        Close();
         _request.Dispose();
     }
 
@@ -200,23 +211,20 @@ internal static class Session
 
         InstallExitHandlers();
         using var holds = new Holds(o);
-        Cleanups.Add(holds.Release);
+        Cleanups.Add(holds.Close);
         try
         {
             holds.Apply();
 
-            Timer? acTimer = null;
-            if (o.S && !o.KeepsSystemAwake)
+            bool acOnly = o.S && !o.KeepsSystemAwake;
+            if (acOnly || o.BatteryFloor is not null)
             {
                 bool held = false;
-                void Sync()
+                Cleanups.Add(PowerEvents.Watch(battery: o.BatteryFloor is not null, (onAc, pct) =>
                 {
-                    bool onAc = Native.IsOnAcPower();
-                    if (onAc != held) { holds.SetAcOnlySystem(onAc); held = onAc; }
-                }
-                Sync();
-                acTimer = new Timer(_ => { try { Sync(); } catch { } }, null, 5000, 5000);
-                Cleanups.Add(() => acTimer.Dispose());
+                    if (acOnly && onAc != held) { holds.SetAcOnlySystem(onAc); held = onAc; }
+                    if (o.BatteryFloor is int floor) CheckBatteryFloor(holds, floor, onAc, pct);
+                }).Dispose);
             }
 
             if (o.HoldUpdates)
@@ -243,12 +251,6 @@ internal static class Session
                 Cleanups.Add(() => { timer.Dispose(); userActive.Dispose(); });
             }
 
-            if (o.BatteryFloor is int floor)
-            {
-                var floorTimer = new Timer(_ => { try { CheckBatteryFloor(holds, floor); } catch { } }, null, 0, 30_000);
-                Cleanups.Add(() => floorTimer.Dispose());
-            }
-
             Sessions.Register(new SessionInfo
             {
                 StartedLocal = Clock.Now,
@@ -272,10 +274,8 @@ internal static class Session
 
     private static bool _floorSuspended;
 
-    private static void CheckBatteryFloor(Holds holds, int floor)
+    private static void CheckBatteryFloor(Holds holds, int floor, bool onAc, int? pct)
     {
-        bool onAc = Native.IsOnAcPower();
-        int? pct = Native.BatteryPercent();
         if (!_floorSuspended && !onAc && pct is int p && p <= floor)
         {
             holds.Release();
@@ -294,22 +294,32 @@ internal static class Session
     {
         var handles = new List<WaitHandle> { Quit };
         if (pidHandle is not null) handles.Add(new ManualResetEvent(false) { SafeWaitHandle = pidHandle });
+        if (end is not DateTime e)
+        {
+            Native.TrimMemory();
+            return WaitHandle.WaitAny(handles.ToArray()) == 0 ? 130 : 0;   // 130 = interrupted, like a shell after SIGINT
+        }
+
+        // One timer for the end time, so nothing runs until then. Its due time is absolute (wait timeouts don't
+        // advance while the PC is asleep): if it passes during sleep, the timer fires on resume.
+        using var timer = Native.CreateWaitableTimerW(IntPtr.Zero, false, IntPtr.Zero);
+        if (timer.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateWaitableTimer failed");
+        handles.Add(new ManualResetEvent(false) { SafeWaitHandle = timer });
         var array = handles.ToArray();
 
-        while (true)
+        DateTime endUtc = Clock.RealUtc(e);
+        if (endUtc - DateTime.UtcNow > TimeSpan.FromMinutes(1)) Native.TrimMemory();
+        while (DateTime.UtcNow < endUtc)
         {
-            // Re-check the wall clock at least every 30s: wait timeouts don't advance while the PC is asleep.
-            int waitMs = Timeout.Infinite;
-            if (end is DateTime e)
-            {
-                var left = e - Clock.Now;
-                if (left <= TimeSpan.Zero) return 0;
-                waitMs = (int)Math.Min(left.TotalMilliseconds, 30_000);
-            }
-            int which = WaitHandle.WaitAny(array, waitMs);
-            if (which == 0) return 130;                         // interrupted, like a shell after SIGINT
-            if (which == 1) return 0;                           // -w process exited
+            long due = endUtc.ToFileTimeUtc();
+            uint tolerance = endUtc - DateTime.UtcNow > TimeSpan.FromMinutes(5) ? 1000u : 0;   // may share a wakeup
+            if (!Native.SetWaitableTimerEx(timer, ref due, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, tolerance))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "SetWaitableTimerEx failed");
+            int which = WaitHandle.WaitAny(array);
+            if (which == 0) return 130;
+            if (which < array.Length - 1) return 0;             // -w process exited
         }
+        return 0;
     }
 
     private static void InstallExitHandlers()
@@ -386,7 +396,14 @@ internal static class Session
         {
             SafeWaitHandle = new SafeWaitHandle(proc.Handle, ownsHandle: false),
         };
-        if (WaitHandle.WaitAny([exited, Quit]) == 1)
+        WaitHandle[] ends = [exited, Quit];
+        int which = WaitHandle.WaitAny(ends, 5000);
+        if (which == WaitHandle.WaitTimeout)        // not a utility that ends right away
+        {
+            Native.TrimMemory();
+            which = WaitHandle.WaitAny(ends);
+        }
+        if (which == 1)
         {
             // Forced stop: leave the utility alone (it may be the user's app) but stop holding.
             Console.Error.WriteLine(

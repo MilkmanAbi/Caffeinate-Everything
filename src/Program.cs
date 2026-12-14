@@ -25,7 +25,7 @@ internal static class Program
         Updater.CleanupOld();
         if (o.Command is Command.Status or Command.List or Command.Version
             || (o.Command == Command.Hold && o.Utility.Length == 0))
-            Updater.MaybeNotify();
+            Updater.MaybeNotify(longRunning: o.Command == Command.Hold);
 
         try
         {
@@ -38,6 +38,7 @@ internal static class Program
                 case Command.CheckUpdate: return Updater.CheckCommand();
                 case Command.Update: return Updater.UpdateCommand();
                 case Command.UpdateCheck: return Updater.SetCheck(o.Target!);
+                case Command.BackgroundCheck: Updater.CheckNow(); return 0;
                 case Command.PostInstall: return Background(Updater.PostInstall);
                 case Command.Status: return Status.Show();
                 case Command.List: return Schedules.List();
@@ -102,24 +103,30 @@ internal static class Program
             try
             {
                 Log.Write("watcher started");
+                int retries = 0;
+                bool trimmed = false;
                 while (true)
                 {
                     var restored = Journal.Repair();
                     if (restored.Count > 0) Log.Write($"watcher restored: {string.Join(", ", restored)}");
                     var owners = Journal.Entries().SelectMany(e => e.Owners)
-                        .GroupBy(o => (o.Pid, o.Started)).Select(g => g.First()).Take(62).ToList();
+                        .GroupBy(o => (o.Pid, o.Started)).Select(g => g.First()).ToList();
                     if (owners.Count == 0) break;
+                    bool all = owners.Count <= 62;   // WaitAny takes 64 handles
                     var handles = new List<WaitHandle> { changed };
-                    var raw = new List<Microsoft.Win32.SafeHandles.SafeWaitHandle>();
-                    foreach (var o in owners)
+                    foreach (var o in owners.Take(62))
                     {
                         var h = Native.OpenProcess(Native.SYNCHRONIZE, false, (uint)o.Pid);
-                        if (h.IsInvalid) { h.Dispose(); continue; }
-                        raw.Add(h);
+                        // Check it is still the same process once the handle is open (which stops its pid being reused).
+                        if (h.IsInvalid || !o.IsAlive) { h.Dispose(); all = false; continue; }
                         handles.Add(new ManualResetEvent(false) { SafeWaitHandle = h });
                     }
-                    if (handles.Count == 1) { Thread.Sleep(500); continue; }   // owners vanished between calls
-                    WaitHandle.WaitAny(handles.ToArray(), TimeSpan.FromMinutes(1));
+                    // Watching every owner: sleep until one exits or a new one signals. Otherwise one exited just
+                    // now (look again right away) or can't be watched (look again every minute).
+                    if (all) retries = 0;
+                    if (!trimmed) { trimmed = true; Native.TrimMemory(); }
+                    WaitHandle.WaitAny(handles.ToArray(),
+                        all ? Timeout.InfiniteTimeSpan : retries++ == 0 ? TimeSpan.FromMilliseconds(500) : TimeSpan.FromMinutes(1));
                     foreach (var h in handles.Skip(1)) h.Dispose();
                 }
             }

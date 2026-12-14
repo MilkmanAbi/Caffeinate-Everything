@@ -81,6 +81,29 @@ $r = Harness detached none 0 6000 $Exe -u -t 1
 Check 'Detached: -u does not crash without a desktop console' ((Code $r) -eq 0) $r
 Cleanup
 
+Write-Host "`n-- When a hold ends --"
+function Held([string]$holdArgs) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $q = Start-Process -PassThru -WindowStyle Hidden $Exe -ArgumentList $holdArgs
+    $null = $q.Handle   # keeps ExitCode readable
+    if (-not $q.WaitForExit(15000)) { Stop-Process -Id $q.Id -Force; return 'never ended' }
+    "$($q.ExitCode) after $([math]::Round($sw.Elapsed.TotalSeconds))s"
+}
+$w = Start-Process -PassThru -WindowStyle Hidden ping -ArgumentList '-n 4 127.0.0.1'
+$r = Held "-d -w $($w.Id)"
+Check '-w ends when the process exits' ($r -match '^0 after [2-5]s') $r
+$w = Start-Process -PassThru -WindowStyle Hidden ping -ArgumentList '-n 4 127.0.0.1'
+$r = Held "-d -t 60 -w $($w.Id)"
+Check '-t and -w: the process exits first' ($r -match '^0 after [2-5]s') $r
+$w = Start-Process -PassThru -WindowStyle Hidden ping -ArgumentList '-n 30 127.0.0.1'
+$r = Held "-d -t 3 -w $($w.Id)"
+Check '-t and -w: the timeout comes first' ($r -match '^0 after [3-5]s') $r
+Stop-Process -Id $w.Id -Force -ErrorAction SilentlyContinue
+$r = Held '-d --for 3s'
+Check '--for ends on time' ($r -match '^0 after [3-5]s') $r
+$r = Held "-d --until $((Get-Date).AddMinutes(-1).ToString('HH:mm')) --battery-floor 5"
+Check '--until a time that just passed means tomorrow, so it keeps holding' ($r -eq 'never ended') $r
+
 Write-Host "`n-- Pipes and redirection --"
 $o = 'hello' | & $Exe -i findstr hello
 Check 'stdin is piped through to the utility' (($o -eq 'hello') -and $LASTEXITCODE -eq 0) "out=$o code=$LASTEXITCODE"
@@ -279,8 +302,11 @@ $p = $p2
 Stop-Process -Id $p.Id -Force
 $ms = TimeToRestore
 Check "...restored right after a hard kill (Stop-Process -Force), in ${ms} ms" ($ms -ge 0 -and $ms -lt 3000) "lid=$(Setting lid) sleep=$(Setting sleep)"
-$p = Start-Process -PassThru -WindowStyle Hidden $Exe -ArgumentList '--ignore-lid'
-Start-Sleep 3
+# Startup memory must not stay for the whole hold (it was 14.5 MB: two copies of the exe, for the agent check).
+$p = Start-Process -PassThru -WindowStyle Hidden $Exe -ArgumentList '-dismu'
+Start-Sleep 8
+$mb = [math]::Round((Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess=$($p.Id)").WorkingSetPrivate / 1MB, 1)
+Check "-dismu holds little memory (${mb} MB private)" ($mb -gt 0 -and $mb -lt 5)
 taskkill /T /F /PID $p.Id 2>&1 | Out-Null
 $ms = TimeToRestore
 Check "...restored right after killing the whole process tree (taskkill /T /F), in ${ms} ms" ($ms -ge 0 -and $ms -lt 3000) "lid=$(Setting lid) sleep=$(Setting sleep)"

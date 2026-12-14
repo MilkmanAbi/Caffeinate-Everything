@@ -36,6 +36,10 @@ internal static class Clock
     public static DateTime ToLocal(DateTime utc) =>
         TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), Zone);
 
+    /// The real UTC moment when Now will reach this local time (differs from ToUtc only with CAFFEINATE_NOW).
+    public static DateTime RealUtc(DateTime local) =>
+        Pinned is DateTime p ? StartedUtc + (local - p) : ToUtc(local);
+
     /// Wall-clock arithmetic that respects DST: add real elapsed time, not calendar time.
     public static DateTime AddElapsed(DateTime local, TimeSpan span) => ToLocal(ToUtc(local) + span);
 

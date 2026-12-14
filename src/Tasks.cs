@@ -122,13 +122,16 @@ internal static class Agent
         if (string.Equals(Path.GetFullPath(self), Path.GetFullPath(PathName), StringComparison.OrdinalIgnoreCase))
             return _installed = PathName;
 
-        byte[] image = File.ReadAllBytes(self);
-        SetGuiSubsystem(image);
         Directory.CreateDirectory(Path.GetDirectoryName(PathName)!);
-        if (!File.Exists(PathName) || !File.ReadAllBytes(PathName).AsSpan().SequenceEqual(image))
+        if (!IsCurrent(self))
         {
             string tmp = PathName + ".new";
-            File.WriteAllBytes(tmp, image);
+            File.Copy(self, tmp, overwrite: true);
+            using (var f = new FileStream(tmp, FileMode.Open, FileAccess.ReadWrite))
+            {
+                f.Position = SubsystemOffset(f);
+                f.Write([2, 0]);                // IMAGE_SUBSYSTEM_WINDOWS_GUI
+            }
             try { File.Move(tmp, PathName, overwrite: true); }
             catch (IOException) when (File.Exists(PathName))
             {
@@ -140,14 +143,47 @@ internal static class Agent
         return _installed = PathName;
     }
 
-    private static void SetGuiSubsystem(byte[] image)
+    /// Is the installed agent this exe apart from its subsystem field? Compared in small pieces: this runs
+    /// at the start of a hold, and memory used here would stay with the process for as long as it holds.
+    private static bool IsCurrent(string self)
     {
-        int pe = BitConverter.ToInt32(image, 0x3C);
-        if (pe <= 0 || pe + 24 + 70 > image.Length || image[pe] != 'P' || image[pe + 1] != 'E')
-            throw new InvalidOperationException("caffeinate.exe is not a valid PE image");
-        int subsystem = pe + 24 + 68;           // same offset for PE32 and PE32+
-        image[subsystem] = 2;                   // IMAGE_SUBSYSTEM_WINDOWS_GUI
-        image[subsystem + 1] = 0;
+        if (!File.Exists(PathName)) return false;
+        using var a = new FileStream(self, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1);
+        using var b = new FileStream(PathName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1);
+        if (a.Length != b.Length) return false;
+        long subsystem = SubsystemOffset(a);
+        a.Position = 0;
+        var bufA = new byte[32 * 1024];
+        var bufB = new byte[32 * 1024];
+        for (long pos = 0; pos < a.Length;)
+        {
+            int n = (int)Math.Min(bufA.Length, a.Length - pos);
+            a.ReadExactly(bufA, 0, n);
+            b.ReadExactly(bufB, 0, n);
+            for (int i = 0; i < 2; i++)
+            {
+                long at = subsystem + i - pos;
+                if (at >= 0 && at < n) bufA[at] = (byte)(i == 0 ? 2 : 0);
+            }
+            if (!bufA.AsSpan(0, n).SequenceEqual(bufB.AsSpan(0, n))) return false;
+            pos += n;
+        }
+        return true;
+    }
+
+    private static long SubsystemOffset(FileStream f)
+    {
+        Span<byte> b = stackalloc byte[4];
+        f.Position = 0x3C;
+        f.ReadExactly(b);
+        int pe = BitConverter.ToInt32(b);
+        if (pe > 0 && pe + 24 + 70 <= f.Length)
+        {
+            f.Position = pe;
+            f.ReadExactly(b);
+            if (b[0] == 'P' && b[1] == 'E') return pe + 24 + 68;   // same offset for PE32 and PE32+
+        }
+        throw new InvalidOperationException("caffeinate.exe is not a valid PE image");
     }
 }
 
@@ -161,6 +197,7 @@ internal static class RepairTask
     public const string WatcherMutex = @"Local\Caffeinate.Watcher";
     public const string ChangedEvent = @"Local\Caffeinate.JournalChanged";
     private static bool? _present;
+    private static long _ranAt = long.MinValue;
 
     public static void Ensure()
     {
@@ -168,8 +205,11 @@ internal static class RepairTask
         {
             if (_present != true)
             {
-                // Re-register if missing or from an older version (which had no watcher).
-                var (code, xml) = Tasks.SchTasks("/query", "/tn", Tasks.Folder + Name, "/xml");
+                // Re-register if missing or from an older version (which had no watcher). With no watcher running
+                // it is almost certainly missing, so don't spend a process on asking; /create replaces it anyway.
+                bool running = Mutex.TryOpenExisting(WatcherMutex, out var w);
+                w?.Dispose();
+                var (code, xml) = running ? Tasks.SchTasks("/query", "/tn", Tasks.Folder + Name, "/xml") : (1, "");
                 if (code != 0 || !xml.Contains("--watch", StringComparison.Ordinal))
                     Tasks.Register(Name, Tasks.Xml("Restores power settings changed by caffeinate as soon as its process ends.",
                         [Tasks.LogonTrigger(), Tasks.RepeatingTrigger(TimeSpan.FromMinutes(5))], "--repair --watch", false,
@@ -179,7 +219,12 @@ internal static class RepairTask
             // Tell a running watcher about new owners, or start one.
             if (EventWaitHandle.TryOpenExisting(ChangedEvent, out var ev)) using (ev) ev.Set();
             if (Mutex.TryOpenExisting(WatcherMutex, out var m)) m.Dispose();
-            else Tasks.SchTasks("/run", "/tn", Tasks.Folder + Name);
+            else if (_ranAt == long.MinValue || Environment.TickCount64 - _ranAt > 5000)
+            {
+                // A watcher started moments ago may not be up yet; it reads the journal when it is.
+                Tasks.SchTasks("/run", "/tn", Tasks.Folder + Name);
+                _ranAt = Environment.TickCount64;
+            }
         }
         catch (Exception e) { Log.Write($"could not start the repair watcher: {e.Message}"); }
     }
@@ -187,7 +232,7 @@ internal static class RepairTask
     public static void Remove()
     {
         if (_present == false) return;
-        try { Tasks.Delete(Name); _present = false; }
+        try { Tasks.Delete(Name); _present = false; _ranAt = long.MinValue; }
         catch (Exception e) { Log.Write($"could not remove repair task: {e.Message}"); }
     }
 }

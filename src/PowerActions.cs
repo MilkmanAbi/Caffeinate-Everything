@@ -83,6 +83,97 @@ internal static class PowerActions
     }
 }
 
+/// Calls back when the power source or battery percentage changes, so nothing has to poll for it.
+internal static unsafe class PowerEvents
+{
+    private static Guid AcDcPowerSource = new("5d3e9a59-e9d5-4b00-a6bd-ff34ff516548");
+    private static Guid BatteryPercentageRemaining = new("a7ad8041-b45a-4cae-87a3-eecbb468a9e1");
+
+    private static readonly object Gate = new();
+    private static Action<bool, int?>? _handler;
+    private static bool _onAc;
+    private static int? _percent;
+    private static Native.DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS* _callback;
+
+    /// Calls handler(onAc, batteryPercent) now and after every change, one call at a time, until disposed.
+    public static IDisposable Watch(bool battery, Action<bool, int?> handler)
+    {
+        _onAc = Native.IsOnAcPower();
+        _percent = Native.BatteryPercent();
+        _handler = handler;
+        Raise();
+
+        var sub = new Subscription();
+        bool ok = sub.Add(ref AcDcPowerSource);
+        if (battery) ok &= sub.Add(ref BatteryPercentageRemaining);
+        if (!ok)
+        {
+            Log.Write("no power notifications; checking every 30 s instead");
+            sub.Fallback = new Timer(_ =>
+            {
+                lock (Gate) { _onAc = Native.IsOnAcPower(); _percent = Native.BatteryPercent(); }
+                Raise();
+            }, null, 30_000, 30_000);
+        }
+        return sub;
+    }
+
+    private static void Raise()
+    {
+        lock (Gate)
+        {
+            try { _handler?.Invoke(_onAc, _percent); }
+            catch (Exception e) { Log.Write($"power change: {e.Message}"); }
+        }
+    }
+
+    // Use the value that comes with the notification: asking GetSystemPowerStatus here could still return the
+    // old state, and with no polling nothing would correct it later.
+    [UnmanagedCallersOnly]
+    private static uint OnChange(IntPtr context, uint type, IntPtr data)
+    {
+        if (type != Native.PBT_POWERSETTINGCHANGE || data == IntPtr.Zero) return 0;
+        Guid setting = *(Guid*)data;               // POWERBROADCAST_SETTING, as in MessageWindow.WndProc
+        int value = *(int*)((byte*)data + 20);
+        lock (Gate)
+        {
+            if (setting == AcDcPowerSource) _onAc = value == 0;   // 0 AC, 1 battery, 2 UPS
+            else if (setting == BatteryPercentageRemaining) _percent = value;
+            Raise();
+        }
+        return 0;
+    }
+
+    private sealed class Subscription : IDisposable
+    {
+        private readonly List<IntPtr> _registrations = [];
+        public Timer? Fallback;
+
+        public bool Add(ref Guid setting)
+        {
+            // Never freed: the docs don't say whether Windows copies this or keeps the pointer.
+            if (_callback == null)
+            {
+                _callback = (Native.DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS*)NativeMemory.AllocZeroed(
+                    (nuint)sizeof(Native.DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS));
+                _callback->Callback = &OnChange;
+            }
+            uint rc = Native.PowerSettingRegisterNotification(ref setting, Native.DEVICE_NOTIFY_CALLBACK, _callback, out IntPtr h);
+            if (rc != 0) { Log.Write($"PowerSettingRegisterNotification failed: {rc}"); return false; }
+            _registrations.Add(h);
+            return true;
+        }
+
+        public void Dispose()
+        {
+            lock (Gate) _handler = null;
+            Fallback?.Dispose();
+            foreach (var h in _registrations) Native.PowerSettingUnregisterNotification(h);
+            _registrations.Clear();
+        }
+    }
+}
+
 /// --screen-off: use the display idle timeout (not SC_MONITORPOWER, which would sleep the PC).
 internal static class ScreenOff
 {

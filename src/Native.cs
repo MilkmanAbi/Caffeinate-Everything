@@ -73,6 +73,23 @@ internal static unsafe class Native
         GetSystemPowerStatus(out var st) && st.BatteryFlag != 128 && st.BatteryLifePercent <= 100
             ? st.BatteryLifePercent : null;
 
+    // Power-setting callbacks (no window or message loop needed). Values per winnt.h / powrprof.h.
+    public const uint DEVICE_NOTIFY_CALLBACK = 2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
+    {
+        public delegate* unmanaged<IntPtr, uint, IntPtr, uint> Callback;
+        public IntPtr Context;
+    }
+
+    [DllImport("powrprof.dll")]
+    public static extern uint PowerSettingRegisterNotification(ref Guid setting, uint flags,
+        DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS* recipient, out IntPtr registration);
+
+    [DllImport("powrprof.dll")]
+    public static extern uint PowerSettingUnregisterNotification(IntPtr registration);
+
     // SYSTEM_POWER_CAPABILITIES is a run of BOOLEAN/BYTE fields; read it raw and index the ones we need.
     [DllImport("powrprof.dll")]
     [return: MarshalAs(UnmanagedType.U1)]
@@ -164,6 +181,28 @@ internal static unsafe class Native
         if (!GetExitCodeProcess(h, out uint code) || code != 259 /* STILL_ACTIVE */) return null;
         return GetProcessTimes(h, out long created, out _, out _, out _) ? created : null;
     }
+
+    // ---------------------------------------------------------------- memory
+
+    [DllImport("kernel32.dll")] private static extern bool SetProcessWorkingSetSize(IntPtr process, nint min, nint max);
+
+    /// Hand back the memory startup needed. Called once, just before a wait that may last for hours.
+    public static void TrimMemory()
+    {
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1);
+    }
+
+    // ---------------------------------------------------------------- waitable timer
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern SafeWaitHandle CreateWaitableTimerW(IntPtr security, [MarshalAs(UnmanagedType.Bool)] bool manualReset, IntPtr name);
+
+    /// A positive due time is an absolute UTC FILETIME.
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetWaitableTimerEx(SafeWaitHandle timer, ref long dueTime, int period,
+        IntPtr completion, IntPtr arg, IntPtr wakeContext, uint tolerableDelayMs);
 
     // ---------------------------------------------------------------- input
 

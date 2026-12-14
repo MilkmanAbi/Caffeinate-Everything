@@ -11,7 +11,7 @@ internal enum Command
     Hold, Schedule, List, Remove, PauseUpdates, ResumeUpdates, Status, Restore, Version, Help,
     // internal, used by scheduled tasks and the elevated helper
     CheckUpdate, Update, UpdateCheck,
-    RunSchedule, Repair, Elevated, PostInstall,
+    RunSchedule, Repair, Elevated, PostInstall, BackgroundCheck,
 }
 
 internal enum ActionKind { Sleep, Hibernate, Wake, ScreenOff }
@@ -134,6 +134,7 @@ internal static class Cli
                 case "--repair": o.Command = Command.Repair; o.Internal = args[1..]; return o;
                 case "--elevated": o.Command = Command.Elevated; o.Internal = args[1..]; return o;
                 case "--post-install": o.Command = Command.PostInstall; return o;
+                case "--background-check": o.Command = Command.BackgroundCheck; return o;
             }
         }
 

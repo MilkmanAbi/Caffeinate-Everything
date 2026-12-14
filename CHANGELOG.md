@@ -7,6 +7,14 @@
   with `--ignore-lid`/`-m` (so also `-dismu` since 1.2.2), and on Modern Standby PCs with any hold that
   keeps the system awake without `-d`, such as plain `caffeinate`. It now sleeps until a caffeinate
   process starts or ends.
+- Nothing wakes up periodically any more while holding. `-s` and `--battery-floor` polled every 5 and
+  30 seconds; Windows now notifies them when the power source or battery level changes. `-t`, `--for` and
+  `--until` checked the clock every 30 seconds; they now use one timer, which also counts time asleep.
+- The once-a-day update check during a hold runs in its own short-lived process. Its networking code
+  used to stay loaded for the rest of the hold (about 2 MB and an occasional wakeup).
+- Less memory while holding. With `-dismu`, committed memory went from 17 MB to 5 MB: checking the
+  agent no longer loads the whole exe twice. Memory only needed for startup is also handed back to
+  Windows before waiting, which leaves about 0.6 MB resident (private), and 0.3 MB in the watcher.
 
 ## 1.2.2
 
