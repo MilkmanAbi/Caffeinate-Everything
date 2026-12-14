@@ -262,6 +262,20 @@ function TimeToRestore([int]$maxMs = 5000) {
 $p = Start-Process -PassThru -WindowStyle Hidden $Exe -ArgumentList '--ignore-lid'
 Start-Sleep 3
 Check 'a watcher process is guarding the change' ([bool](Get-CimInstance Win32_Process -Filter "Name='caffeinate-agent.exe'" | Where-Object CommandLine -match '--watch'))
+# It must sleep until an owner exits. (1.2.2 woke itself in a loop: a full core and ~1,000 journal writes/s.)
+function WatcherUse {
+    $w = Get-CimInstance Win32_Process -Filter "Name='caffeinate-agent.exe'" | Where-Object CommandLine -match '--watch' | Select-Object -First 1
+    if ($w) { [pscustomobject]@{ Id = $w.ProcessId; CpuMs = ($w.KernelModeTime + $w.UserModeTime) / 10000; Writes = $w.WriteOperationCount } }
+}
+$w0 = WatcherUse; Start-Sleep 5; $w1 = WatcherUse
+$cpu = $w1.CpuMs - $w0.CpuMs; $writes = $w1.Writes - $w0.Writes
+Check "...and it is idle while holding ($([int]$cpu) ms CPU, $writes writes in 5 s)" ($w0 -and $w0.Id -eq $w1.Id -and $cpu -lt 100 -and $writes -lt 10)
+$p2 = Start-Process -PassThru -WindowStyle Hidden $Exe -ArgumentList '--ignore-lid'
+Start-Sleep 3
+Stop-Process -Id $p.Id -Force
+Start-Sleep 2
+Check 'two holds: killing one keeps the settings for the other' ((Setting lid) -eq '0/0') (Setting lid)
+$p = $p2
 Stop-Process -Id $p.Id -Force
 $ms = TimeToRestore
 Check "...restored right after a hard kill (Stop-Process -Force), in ${ms} ms" ($ms -ge 0 -and $ms -lt 3000) "lid=$(Setting lid) sleep=$(Setting sleep)"

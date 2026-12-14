@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.3
+
+- Fixed the background watcher (`caffeinate-agent.exe`) using a full CPU core and rewriting its journal
+  file about 1,000 times a second for as long as caffeinate held. It woke itself up in a loop. It ran
+  with `--ignore-lid`/`-m` (so also `-dismu` since 1.2.2), and on Modern Standby PCs with any hold that
+  keeps the system awake without `-d`, such as plain `caffeinate`. It now sleeps until a caffeinate
+  process starts or ends.
+
 ## 1.2.2
 
 - `-m` is now the same as `--ignore-lid`: it keeps the PC running with the lid closed (the lid

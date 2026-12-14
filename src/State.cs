@@ -142,12 +142,13 @@ internal static class Journal
     public static bool Acquire(PlanSetting s, uint? ac, uint? dc)
     {
         using var _ = State.Lock();
-        var j = LoadAndPrune();
+        var (j, _) = LoadAndPrune();
         var entry = j.Settings.FirstOrDefault(e => e.Key == s.Key);
         if (entry is not null)
         {
             if (!entry.Owners.Any(o => o.Same(Owner.Me))) entry.Owners.Add(Owner.Me);
             Save(j);
+            RepairTask.Ensure();   // the watcher has to watch this process too
             return true;
         }
 
@@ -164,6 +165,7 @@ internal static class Journal
             Owners = [Owner.Me],
         });
         Save(j);
+        RepairTask.Ensure();
         try
         {
             PowerPlan.Write(s, wantAc, wantDc, scheme);
@@ -181,9 +183,13 @@ internal static class Journal
     public static void Release(PlanSetting s)
     {
         using var _ = State.Lock();
-        var j = LoadAndPrune();
+        var (j, pruned) = LoadAndPrune();
         var entry = j.Settings.FirstOrDefault(e => e.Key == s.Key);
-        if (entry is null) return;
+        if (entry is null)
+        {
+            if (pruned) Save(j);
+            return;
+        }
         entry.Owners.RemoveAll(o => o.Same(Owner.Me));
         if (entry.Owners.Count == 0)
         {
@@ -199,8 +205,8 @@ internal static class Journal
         if (!File.Exists(PathName)) return [];
         using var _ = State.Lock();
         var before = State.Load(PathName, StateJson.Default.JournalData)?.Settings.Select(e => e.Key).ToList() ?? [];
-        var j = LoadAndPrune();
-        Save(j);
+        var (j, pruned) = LoadAndPrune();
+        if (pruned || j.Settings.Count == 0) Save(j);
         return before.Except(j.Settings.Select(e => e.Key))
             .Select(k => PlanSetting.ByKey(k)?.Name ?? k).ToList();
     }
@@ -209,26 +215,28 @@ internal static class Journal
     {
         if (!File.Exists(PathName)) return [];
         using var _ = State.Lock();
-        int before = State.Load(PathName, StateJson.Default.JournalData)?.Settings.Count ?? 0;
-        var j = LoadAndPrune();
-        if (j.Settings.Count != before) Save(j);
+        var (j, pruned) = LoadAndPrune();
+        if (pruned) Save(j);
         return j.Settings;
     }
 
-    private static JournalData LoadAndPrune()
+    /// Pruned = owners or settings were dropped, so the file on disk is out of date.
+    private static (JournalData Journal, bool Pruned) LoadAndPrune()
     {
         var j = State.Load(PathName, StateJson.Default.JournalData) ?? new JournalData();
+        bool pruned = false;
         foreach (var e in j.Settings.ToList())
         {
-            e.Owners.RemoveAll(o => !o.IsAlive);
+            if (e.Owners.RemoveAll(o => !o.IsAlive) > 0) pruned = true;
             if (e.Owners.Count == 0)
             {
+                pruned = true;
                 Log.Write($"owner(s) of {e.Key} exited without restoring it; restoring now");
                 Restore(e);
                 j.Settings.Remove(e);
             }
         }
-        return j;
+        return (j, pruned);
     }
 
     private static void Restore(SettingEntry e)
@@ -249,6 +257,8 @@ internal static class Journal
         catch (Exception ex) { Log.Write($"failed to restore {s.Name}: {ex.Message}"); }
     }
 
+    /// Only writes the file. It must not signal the watcher (RepairTask.Ensure): the watcher saves from
+    /// inside its own loop, so it would wake itself up forever. Acquire signals it instead.
     private static void Save(JournalData j)
     {
         if (j.Settings.Count == 0)
@@ -256,11 +266,7 @@ internal static class Journal
             File.Delete(PathName);
             RepairTask.Remove();
         }
-        else
-        {
-            State.Save(PathName, j, StateJson.Default.JournalData);
-            RepairTask.Ensure();
-        }
+        else State.Save(PathName, j, StateJson.Default.JournalData);
     }
 }
 
