@@ -313,6 +313,63 @@ Check "...restored right after killing the whole process tree (taskkill /T /F), 
 Start-Sleep 2
 Check '...and the watcher and repair task go away once nothing is changed' ((-not (TaskExists 'repair')) -and -not (Get-CimInstance Win32_Process -Filter "Name='caffeinate-agent.exe'" | Where-Object CommandLine -match '--watch'))
 
+Write-Host "`n-- Extended: built-in inputs while the lid is closed (simulated) --"
+Add-Type -Namespace CaffTest -Name Win -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rt, B; }
+[StructLayout(LayoutKind.Sequential)] public struct P { public int X, Y; }
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string c, string n);
+[DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
+[DllImport("user32.dll")] static extern IntPtr WindowFromPoint(P p);
+[DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+// "none", "hidden", or "WxH covered a/b": how many of b points (a grid that includes the taskbar) it gets.
+public static string Guard() {
+    IntPtr old = SetThreadDpiAwarenessContext((IntPtr)(-4));
+    try {
+        IntPtr h = FindWindowW("CaffeinateLid", null);
+        if (h == IntPtr.Zero) return "none";
+        if (!IsWindowVisible(h)) return "hidden";
+        R r; GetWindowRect(h, out r); int hit = 0, n = 0;
+        for (int x = 0; x <= 8; x++) for (int y = 0; y <= 8; y++) {
+            P p; p.X = r.L + 2 + (r.Rt - r.L - 4) * x / 8; p.Y = r.T + 2 + (r.B - r.T - 4) * y / 8;
+            n++; if (WindowFromPoint(p) == h) hit++;
+        }
+        return (r.Rt - r.L) + "x" + (r.B - r.T) + " covered " + hit + "/" + n;
+    } finally { SetThreadDpiAwarenessContext(old); }
+}
+'@
+function GuardSoon([string]$want) {   # it steps aside for 5 s when the mouse moves, so allow for that
+    for ($i = 0; $i -lt 60; $i++) { $g = [CaffTest.Win]::Guard(); if ($g -match $want) { return $g }; Start-Sleep -Milliseconds 200 }
+    $g
+}
+$env:CAFFEINATE_LID = 'closed'
+$front = [CaffTest.Win]::GetForegroundWindow()
+$p = Start-Process -PassThru -WindowStyle Hidden $Exe -ArgumentList '-dismu'
+$g = GuardSoon 'covered 81/81'
+if ($g -eq 'none' -or $g -eq 'hidden') { Write-Host "(skipping: this PC has no built-in display in use)" -ForegroundColor DarkGray }
+else {
+    Check "lid closed: touches on the built-in screen are caught ($g)" ($g -match 'covered 81/81') $g
+    Check '...without taking the focus' ([CaffTest.Win]::GetForegroundWindow() -eq $front)
+}
+Stop-Process -Id $p.Id -Force
+$g = GuardSoon 'none'
+Check '...and the screen works again right after a hard kill' ($g -eq 'none') $g
+$p = Start-Process -PassThru -WindowStyle Hidden $Exe -ArgumentList '-dismu', '--keep-input'
+Start-Sleep 2
+Check '--keep-input leaves the inputs alone' ([CaffTest.Win]::Guard() -eq 'none') ([CaffTest.Win]::Guard())
+Stop-Process -Id $p.Id -Force
+$p = Start-Process -PassThru -WindowStyle Hidden $Exe -ArgumentList '-disu'
+Start-Sleep 2
+Check 'a hold that sleeps on lid close needs no guard' (($orig.lid -match '0') -or [CaffTest.Win]::Guard() -eq 'none') ([CaffTest.Win]::Guard())
+Stop-Process -Id $p.Id -Force
+Remove-Item Env:CAFFEINATE_LID
+$p = Start-Process -PassThru -WindowStyle Hidden $Exe -ArgumentList '-dismu'
+Start-Sleep 2
+Check 'lid open: no guard window exists' ([CaffTest.Win]::Guard() -eq 'none') ([CaffTest.Win]::Guard())
+Stop-Process -Id $p.Id -Force
+$null = TimeToRestore
+
 Write-Host "`n-- Extended: saved schedules --"
 foreach ($n in 'caff-test-a', 'caff-test-b') { & $Exe --remove $n 2>$null | Out-Null }
 $o = (& $Exe --wake '2030-01-01 09:00-2030-01-01 10:00' --name caff-test-a -d 2>&1) -join ' '

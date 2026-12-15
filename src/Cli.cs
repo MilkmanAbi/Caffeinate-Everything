@@ -31,7 +31,7 @@ internal sealed class Options
     // hold extensions
     public TimeSpan? For;
     public TimePoint? Until;
-    public bool ScreenOff, IgnoreLid, HoldUpdates;
+    public bool ScreenOff, IgnoreLid, KeepInput, HoldUpdates;
     public int? BatteryFloor;
 
     // schedules
@@ -82,7 +82,9 @@ internal static class Cli
             --until TIME          hold until a time: 18:30, 7am, "tomorrow 09:00"
             --screen-off          turn the screen off now but keep the PC fully running
                                   (Wi-Fi, downloads, builds); any key or touch turns it back on
-            --ignore-lid          keep running with the lid closed (restored afterwards)
+            --ignore-lid          keep running with the lid closed (restored afterwards); the built-in
+                                  touchscreen, touchpad and keyboard are ignored while it is closed
+            --keep-input          don't ignore them
             --battery-floor PCT   on battery, stop holding at PCT% (resumes when plugged in)
             --hold-updates        pause Windows Update while holding [asks for admin once]
 
@@ -118,7 +120,7 @@ internal static class Cli
         ["for", "until", "battery-floor", "sleep", "wake", "at", "repeat", "name", "remove", "pause-updates", "update-check"];
 
     private static readonly string[] LongFlags =
-        ["screen-off", "ignore-lid", "hold-updates", "dry-run", "status", "list", "resume-updates", "restore",
+        ["screen-off", "ignore-lid", "keep-input", "hold-updates", "dry-run", "status", "list", "resume-updates", "restore",
          "version", "help", "check-update", "update"];
 
     public static Options Parse(string[] args)
@@ -229,6 +231,7 @@ internal static class Cli
                 case "until": o.Until = TimeSpec.ParsePoint(value); break;
                 case "screen-off": o.ScreenOff = true; o.HoldArgs.Add("--screen-off"); break;
                 case "ignore-lid": o.IgnoreLid = true; o.HoldArgs.Add("--ignore-lid"); break;
+                case "keep-input": o.KeepInput = true; o.HoldArgs.Add("--keep-input"); break;
                 case "hold-updates": o.HoldUpdates = true; o.HoldArgs.Add("--hold-updates"); break;
                 case "battery-floor":
                     if (!int.TryParse(value.TrimEnd('%'), NumberStyles.None, CultureInfo.InvariantCulture, out int pct)
@@ -299,7 +302,7 @@ internal static class Cli
 
     private static void Validate(Options o)
     {
-        bool holdExtras = o.For is not null || o.Until is not null || o.ScreenOff || o.IgnoreLid || o.HoldUpdates
+        bool holdExtras = o.For is not null || o.Until is not null || o.ScreenOff || o.IgnoreLid || o.KeepInput || o.HoldUpdates
                           || o.BatteryFloor is not null;
 
         if (o.Command is not (Command.Hold or Command.Schedule))

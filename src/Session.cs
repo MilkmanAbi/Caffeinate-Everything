@@ -227,6 +227,8 @@ internal static class Session
                 }).Dispose);
             }
 
+            if (!o.KeepInput && LidGuard.Applies()) Cleanups.Add(LidGuard.Start().Dispose);
+
             if (o.HoldUpdates)
             {
                 try

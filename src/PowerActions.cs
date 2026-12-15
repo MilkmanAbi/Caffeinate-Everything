@@ -90,7 +90,9 @@ internal static unsafe class PowerEvents
     private static Guid BatteryPercentageRemaining = new("a7ad8041-b45a-4cae-87a3-eecbb468a9e1");
 
     private static readonly object Gate = new();
+    private static Guid LidSwitchState = new("ba3e0f4d-b817-4094-a2d1-d56379e6a0f3");
     private static Action<bool, int?>? _handler;
+    private static Action<bool>? _lid;
     private static bool _onAc;
     private static int? _percent;
     private static Native.DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS* _callback;
@@ -103,7 +105,7 @@ internal static unsafe class PowerEvents
         _handler = handler;
         Raise();
 
-        var sub = new Subscription();
+        var sub = new Subscription(() => _handler = null);
         bool ok = sub.Add(ref AcDcPowerSource);
         if (battery) ok &= sub.Add(ref BatteryPercentageRemaining);
         if (!ok)
@@ -115,6 +117,15 @@ internal static unsafe class PowerEvents
                 Raise();
             }, null, 30_000, 30_000);
         }
+        return sub;
+    }
+
+    /// Calls handler(closed) with the current lid state and after every change. Never called on a PC without a lid.
+    public static IDisposable WatchLid(Action<bool> handler)
+    {
+        _lid = handler;
+        var sub = new Subscription(() => _lid = null);
+        sub.Add(ref LidSwitchState);
         return sub;
     }
 
@@ -137,6 +148,12 @@ internal static unsafe class PowerEvents
         int value = *(int*)((byte*)data + 20);
         lock (Gate)
         {
+            if (setting == LidSwitchState)
+            {
+                try { _lid?.Invoke(value == 0); }        // 0 closed, 1 open
+                catch (Exception e) { Log.Write($"lid change: {e.Message}"); }
+                return 0;
+            }
             if (setting == AcDcPowerSource) _onAc = value == 0;   // 0 AC, 1 battery, 2 UPS
             else if (setting == BatteryPercentageRemaining) _percent = value;
             Raise();
@@ -144,7 +161,7 @@ internal static unsafe class PowerEvents
         return 0;
     }
 
-    private sealed class Subscription : IDisposable
+    private sealed class Subscription(Action clear) : IDisposable
     {
         private readonly List<IntPtr> _registrations = [];
         public Timer? Fallback;
@@ -166,7 +183,7 @@ internal static unsafe class PowerEvents
 
         public void Dispose()
         {
-            lock (Gate) _handler = null;
+            lock (Gate) clear();
             Fallback?.Dispose();
             foreach (var h in _registrations) Native.PowerSettingUnregisterNotification(h);
             _registrations.Clear();

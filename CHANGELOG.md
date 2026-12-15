@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.4
+
+- With the lid closed, the built-in inputs are ignored while caffeinate keeps the PC running
+  (`--ignore-lid`, `-m`, `-dismu`). In a bag the lid flexes, the screen presses on the keyboard and
+  touchpad, and a touchscreen that is still on opens whatever it touches.
+  - Touchscreen, pen and touchpad: an invisible window over the built-in display catches them. A mouse,
+    remote control and external displays keep working.
+  - Keyboard: many laptops already mute it with the lid closed. For the rest, its keys are blocked while
+    no external display and no external keyboard is connected.
+  - No admin rights, and no setting is changed: inputs come back when the lid opens or caffeinate ends,
+    even if it is killed. If the PC doesn't report its lid, inputs stay on.
+  - `--keep-input` turns this off.
+
 ## 1.2.3
 
 - Fixed the background watcher (`caffeinate-agent.exe`) using a full CPU core and rewriting its journal
